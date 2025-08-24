@@ -8,11 +8,15 @@ from fastapi import FastAPI, Response # 从 fastapi 模块导入 FastAPI 类（�
 from fastapi.staticfiles import StaticFiles # 从 fastapi.staticfiles 导入 StaticFiles，用于服务静态文件（如 HTML, CSS, JavaScript）。
 
 
+from fastapi_mcp import FastApiMCP
+# 要创建基本的 MCP 服务器，请导入或创建一个 FastAPI 应用程序，用FastApiMCP类包装它并将 MCP 挂载到现有的应用程序中
+
 # 从我们自己创建的 agent 包中导入 graph 对象。
 # 这个 graph 对象就是我们使用 LangGraph 构建的智能研究代理。
 from agent import graph
-# 从 langchain_core.messages 导入 HumanMessage，用于封装用户的输入。
-from langchain_core.messages import HumanMessage
+# 从 langchain_core.messages 导入 HumanMessage 和 AIMessage，用于封装用户的输入和代理的输出。
+# !!! 修复点1：添加 AIMessage 导入 !!!
+from langchain_core.messages import HumanMessage, AIMessage
 # 从 langchain_core.runnables 导入 RunnableConfig，用于在调用 graph 时传递配置。
 from langchain_core.runnables import RunnableConfig
 # 导入 StreamingResponse 用于以流式方式返回数据，这对于 LLM 实时生成内容很有用。
@@ -27,6 +31,12 @@ from typing import Any, List
 
 # 定义 FastAPI 应用实例。这是整个 Web 服务的核心。
 app = FastAPI()
+
+# Create an MCP server based on this app
+mcp = FastApiMCP(app)
+
+# Mount the MCP server directly to your app
+mcp.mount_http()
 
 
 def create_frontend_router(build_dir="../frontend/dist"):
@@ -117,10 +127,11 @@ class RequestBody(BaseModel):
     # 默认值为 "test_session"。
 
 
-@app.post("/agent")
+@app.post("/agent-stream")
 async def invoke_agent(body: RequestBody) -> StreamingResponse:
     """
     FastAPI API 端点：接收用户请求，调用智能研究代理，并以流式方式返回代理的响应。
+    此端点用于支持 SSE 流式响应，例如用于前端实时显示。
 
     Args:
         body (RequestBody): 包含用户问题和可选配置的请求体。
@@ -175,4 +186,80 @@ async def invoke_agent(body: RequestBody) -> StreamingResponse:
     # media_type="text/event-stream" 表示使用 Server-Sent Events (SSE) 协议，
     # 允许服务器持续向客户端推送数据。
     return StreamingResponse(stream_agent_response(), media_type="text/event-stream")
+
+
+@app.post("/agent_tool_invoke")
+async def invoke_agent_as_tool(body: RequestBody) -> dict: # 保持返回类型为 dict，FastAPI 会自动序列化为 JSON
+    """
+    FastAPI API 端点：接收用户请求，调用智能研究代理，并返回代理的最终聚合响应。
+    此端点专门设计用于 `fastapi-mcp` 客户端作为工具调用，因此返回聚合的 JSON 结果。
+
+    Args:
+        body (RequestBody): 包含用户问题和可选配置的请求体。
+
+    Returns:
+        dict: 包含代理生成内容聚合后的 JSON 响应。
+    """
+    # --- 添加调试日志 ---
+    print("\n--- API /agent_tool_invoke received request (Tool Invoke) ---")
+    print(f"Request Input: {body.input}")
+    print(f"Request Config: {body.config}")
+    print(f"Request Session ID: {body.session_id}")
+    # --- 调试日志结束 ---
+
+    # 1. 准备 LangGraph 运行所需的配置。
+    run_config = RunnableConfig(
+        configurable={"session_id": body.session_id, **body.config}
+    )
+    print(f"RunnableConfig prepared: {run_config}") # 调试日志
+
+    # 2. 准备初始状态。
+    initial_state = {"messages": [HumanMessage(content=body.input)]}
+    print(f"Initial state prepared: {initial_state}") # 调试日志
+
+    # 3. 运行代理并获取最终状态。
+    final_response_content = ""
+    print("\n--- Starting agent execution to get final state (Tool Invoke) ---")
+    try:
+        # !!! 修复点：使用 await graph.ainvoke() 来运行代理并获取最终状态 !!!
+        # ainvoke 是异步版本的 invoke，适用于异步 FastAPI 端点
+        final_state = await graph.ainvoke(initial_state, run_config)
+        print(f"--- Agent execution finished, final state received (Tool Invoke) ---")
+        
+        # 调试：打印最终状态中的所有消息，以确保内容存在
+        # print(f"DEBUG_FINAL_STATE_MESSAGES: {final_state.get('messages')}")
+
+        # 从最终状态的消息列表中提取最后一个 AIMessage 的内容
+        if "messages" in final_state and final_state["messages"]:
+            # 遍历消息列表，找到最后一个 AIMessage
+            for message in reversed(final_state["messages"]):
+                if isinstance(message, AIMessage) and message.content:
+                    final_response_content = message.content
+                    break # 找到最后一个 AIMessage 后就停止
+        
+        if not final_response_content:
+            print("WARNING: No AIMessage content found in the final state's messages.")
+
+    except Exception as e:
+        print(f"!!! ERROR during agent execution (Tool Invoke): {e}") # 调试日志，打印异常
+        # 即使发生错误，也返回一个包含错误信息的字典
+        return {"result": f"Error during agent execution: {e}"}
+
+    # 调试：在返回前打印最终的累积内容，以确认其值
+    print(f"DEBUG_FINAL_RESPONSE_CONTENT_FULL_BEFORE_RETURN: '{final_response_content[:500]}...'") # 打印前500字符
+    print(f"--- Returning final result to MCP client (Tool Invoke) ---")
+    return {"result": final_response_content}
+
+
+
+
+"""
+如果您在创建并挂载 MCP 服务器后添加端点，它们将不会自动注册为工具。您需要执行以下操作之一：
+1、将 MCP 创建移动到所有端点定义之后
+2、添加新端点后调用mcp.setup_server()以重新注册所有工具
+"""
+# But if you re-run the setup, the new endpoints will now be exposed.
+mcp.setup_server()
+
+
 
