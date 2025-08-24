@@ -1,0 +1,39 @@
+# .gitignore for Gemini Fullstack LangGraph Quickstart
+
+# --- Python Specific ---
+# Python virtual environment (Anaconda venv or standard venv)
+# This assumes your Anaconda env is named 'Gemini' and lives outside the project,
+# or a standard venv is named 'venv' inside 'backend'.
+# If your Anaconda env is inside the project, you might need to adjust.
+venv/
+.venv/
+*.pyc
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Environment variables file
+# IMPORTANT: Never commit your API keys or sensitive information!
+backend/src/.env
+
+# --- Node.js / Frontend Specific (if applicable, assuming 'frontend' dir) ---
+node_modules/
+frontend/dist/ # Frontend build output
+.yarn/
+.pnp.*
+
+# --- IDE Specific (e.g., VS Code) ---
+.vscode/
+.idea/ # IntelliJ / PyCharm
+*.swp  # Vim swap files
+*.swo  # Vim swap files
+
+# --- Operating System Specific ---
+.DS_Store
+Thumbs.db
+
+# --- Logs and other temporary files ---
+*.log
+*.tmp
+*.bak
